@@ -20,8 +20,8 @@ type AvailabilityException struct {
 	IsBlocked bool `gorm:"not null;default:true" json:"is_blocked"`
 
 	// Optional modified hours when the date is not fully blocked
-	StartTime *string `gorm:"type:time" json:"start_time,omitempty"`
-	EndTime   *string `gorm:"type:time" json:"end_time,omitempty"`
+	StartTime *time.Time `gorm:"type:time" json:"start_time,omitempty"`
+	EndTime   *time.Time `gorm:"type:time" json:"end_time,omitempty"`
 
 	Reason string `gorm:"type:text" json:"reason"`
 

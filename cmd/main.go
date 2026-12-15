@@ -73,19 +73,40 @@ func run() error {
 		"http://localhost:8083/uploads",
 	)
 
-	// Repository
+	// Repositories >>
+
+	// trainer
 	trainerServiceRepo := repository.NewTrainerServiceRepository(database)
 
-	// service
+	// availability
+	availabilityRepo := repository.NewAvailabilityRepository(database)
+
+	// services >>>
+
+	// trainer
 	trainerService := service.NewTrainerServiceService(
 		trainerServiceRepo,
 		imageStorage,
 		logger,
 	)
 
-	// Handler
+	// availability
+	availabilityService := service.NewAvailabilityService(
+		availabilityRepo,
+		logger,
+	)
+
+	// Handlers
+
+	// trainer
 	trainerServiceHandler := handlers.NewTrainerServiceHandler(
 		trainerService,
+		logger,
+	)
+
+	// availability
+	availabilityHandler := handlers.NewAvailabilityHandler(
+		availabilityService,
 		logger,
 	)
 
@@ -100,13 +121,20 @@ func run() error {
 		})
 	})
 
-	// Routes
+	// Routes >>
 	api := router.Group("/api/v1")
 
-	// Replace authMiddleware with your existing common-system JWT middleware.
+	// trainer
 	routes.RegisterTrainerServiceRoutes(
 		api,
 		trainerServiceHandler,
+		middleware.Authentication(cfg.JWTSECRET),
+	)
+
+	// availability
+	routes.RegisterAvailabilityRoutes(
+		api,
+		availabilityHandler,
 		middleware.Authentication(cfg.JWTSECRET),
 	)
 
