@@ -11,11 +11,14 @@ import (
 type SessionSlot struct {
 	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 
+	TrainerID uuid.UUID `gorm:"type:uuid;not null;index" json:"trainer_id"`
+	ServiceID uuid.UUID `gorm:"type:uuid;not null;index" json:"service_id"`
+
 	AvailabilityRuleID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_rule_session_date" json:"availability_rule_id"`
 
 	SessionDate time.Time `gorm:"type:date;not null;uniqueIndex:idx_rule_session_date" json:"session_date"`
 
-	StartAt time.Time `gorm:"type:timestamptz;not null" json:"start_at"`
+	StartAt time.Time `gorm:"type:timestamptz;not null;index" json:"start_at"`
 	EndAt   time.Time `gorm:"type:timestamptz;not null" json:"end_at"`
 
 	Capacity      int `gorm:"not null" json:"capacity"`
