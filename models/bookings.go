@@ -7,31 +7,46 @@ import (
 	"gorm.io/gorm"
 )
 
+// consts
+const (
+	BookingPendingPayment = "PENDING_PAYMENT"
+	BookingConfirmed      = "CONFIRMED"
+	BookingCompleted      = "COMPLETED"
+	BookingCancelled      = "CANCELLED"
+	BookingExpired        = "EXPIRED"
+
+	BookingSessionReserved  = "RESERVED"
+	BookingSessionCompleted = "COMPLETED"
+	BookingSessionCancelled = "CANCELLED"
+	BookingSessionNoShow    = "NO_SHOW"
+)
+
 // booking model
 type Booking struct {
-	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-
+	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID    uuid.UUID `gorm:"type:uuid;not null;index" json:"user_id"`
 	TrainerID uuid.UUID `gorm:"type:uuid;not null;index" json:"trainer_id"`
 	ServiceID uuid.UUID `gorm:"type:uuid;not null;index" json:"service_id"`
 
-	// Historical snapshots
-	ServiceNameSnapshot    string  `gorm:"type:varchar(150);not null" json:"service_name"`
-	SpecializationSnapshot string  `gorm:"type:varchar(100);not null" json:"specialization"`
-	MonthlyPriceSnapshot   float64 `gorm:"type:numeric(10,2);not null" json:"monthly_price"`
-	Currency               string  `gorm:"type:varchar(3);not null" json:"currency"`
+	// Service information is snapshotted so later service edits
+	ServiceNameSnapshot    string `gorm:"type:varchar(150);not null" json:"service_name"`
+	SpecializationSnapshot string `gorm:"type:varchar(150);not null" json:"specialization"`
+	ServiceImageSnapshot   string `gorm:"type:text" json:"service_image,omitempty"`
 
-	// Subscription period
-	StartDate       time.Time  `gorm:"type:date;not null" json:"start_date"`
-	EndDate         time.Time  `gorm:"type:date;not null" json:"end_date"`
-	NextBillingDate *time.Time `gorm:"type:date" json:"next_billing_date"`
+	MonthlyPricePaise int64  `gorm:"not null" json:"monthly_price_paise"`
+	Currency          string `gorm:"type:varchar(3);not null;default:INR" json:"currency"`
 
-	Status string `gorm:"type:varchar(30);not null;default:PENDING_PAYMENT;index" json:"status"`
+	PeriodStart time.Time `gorm:"type:date;not null" json:"period_start"`
+	PeriodEnd   time.Time `gorm:"type:date;not null" json:"period_end"`
 
-	// Cancellation information
-	CancelledBy        string     `gorm:"type:varchar(20)" json:"cancelled_by,omitempty"`
-	CancellationReason string     `gorm:"type:text" json:"cancellation_reason,omitempty"`
-	CancelledAt        *time.Time `json:"cancelled_at,omitempty"`
+	Status        string `gorm:"type:varchar(30);not null;index" json:"status"`
+	PaymentStatus string `gorm:"type:varchar(30);not null;default:PENDING" json:"payment_status"`
+	PaymentRef    string `gorm:"type:varchar(255)" json:"payment_ref,omitempty"`
+
+	CancelledAt  *time.Time `json:"cancelled_at,omitempty"`
+	CancelReason string     `gorm:"type:text" json:"cancel_reason,omitempty"`
+
+	Sessions []BookingSession `gorm:"foreignKey:BookingID" json:"sessions,omitempty"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
