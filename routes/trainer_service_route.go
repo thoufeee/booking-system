@@ -5,6 +5,7 @@ import (
 	"github.com/thoufeee/booking-system/handlers"
 )
 
+// trainer service routes
 func RegisterTrainerServiceRoutes(
 	router *gin.RouterGroup,
 	handler *handlers.TrainerServiceHandler,
