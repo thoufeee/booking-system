@@ -81,6 +81,9 @@ func run() error {
 	// availability
 	availabilityRepo := repository.NewAvailabilityRepository(database)
 
+	// booking
+	bookingRepo := repository.NewBookingRepository(database)
+
 	// services >>>
 
 	// trainer
@@ -96,6 +99,12 @@ func run() error {
 		logger,
 	)
 
+	// booking
+	bookingService := service.NewBookingService(
+		bookingRepo,
+		logger,
+	)
+
 	// Handlers
 
 	// trainer
@@ -107,6 +116,12 @@ func run() error {
 	// availability
 	availabilityHandler := handlers.NewAvailabilityHandler(
 		availabilityService,
+		logger,
+	)
+
+	// booking
+	bookingHandler := handlers.NewBookingHandler(
+		bookingService,
 		logger,
 	)
 
@@ -135,6 +150,13 @@ func run() error {
 	routes.RegisterAvailabilityRoutes(
 		api,
 		availabilityHandler,
+		middleware.Authentication(cfg.JWTSECRET),
+	)
+
+	// booking
+	routes.RegisterBookingRoutes(
+		api,
+		bookingHandler,
 		middleware.Authentication(cfg.JWTSECRET),
 	)
 
