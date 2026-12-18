@@ -193,14 +193,27 @@ func (r *BookingRepository) CreateMonthlyBooking(
 			}
 		}
 
+		// Schedule payment expiry and subscription reminders
+		paymentExpiry := time.Now().UTC().Add(15 * time.Minute)
+
+		if err := ScheduleBookingTasks(
+			tx,
+			booking,
+			paymentExpiry,
+		); err != nil {
+			return fmt.Errorf("schedule booking tasks: %w", err)
+		}
+
 		return nil
 	})
 
+	// Check transaction error
 	if err != nil {
 		return nil, fmt.Errorf("create monthly booking transaction: %w", err)
 	}
 
 	return &booking, nil
+
 }
 
 // list ” ”
