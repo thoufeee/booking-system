@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,10 +20,10 @@ import (
 	"github.com/thoufeee/booking-system/routes"
 	service "github.com/thoufeee/booking-system/services"
 	"github.com/thoufeee/booking-system/storage"
+	"github.com/thoufeee/booking-system/workers"
 	"github.com/thoufeee/common-system/middleware"
 )
 
-// entry point
 func main() {
 	if err := run(); err != nil {
 		slog.Error("booking service stopped with error", "error", err)
@@ -30,102 +31,109 @@ func main() {
 	}
 }
 
-// to load app
 func run() error {
-	// Initialize logger
+	// Logger
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	// Load configuration
+	// Configuration
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("configuration error: %w", err)
 	}
 
-	//  Set Gin mode
 	if cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
 		gin.SetMode(gin.DebugMode)
 	}
 
-	// Connect PostgreSQL
+	// Database
 	database, err := db.ConnectPostgres(cfg, logger)
 	if err != nil {
 		return fmt.Errorf("database connection failed: %w", err)
 	}
 
-	// Close database connection on shutdown
 	defer func() {
 		if err := db.ClosePostgres(database); err != nil {
 			logger.Error("failed to close database", "error", err)
 		}
 	}()
 
-	//Run database migrations
 	if err := db.RunMigrations(database, logger); err != nil {
 		return fmt.Errorf("database migration failed: %w", err)
 	}
 
-	// Image storage
+	// Storage
 	imageStorage := storage.NewLocalImageStorage(
 		"./uploads",
 		"http://localhost:8083/uploads",
 	)
 
-	// Repositories >>
-
-	// trainer
+	// Repositories
 	trainerServiceRepo := repository.NewTrainerServiceRepository(database)
-
-	// availability
 	availabilityRepo := repository.NewAvailabilityRepository(database)
-
-	// booking
 	bookingRepo := repository.NewBookingRepository(database)
 
-	// services >>>
+	// Background task repository
+	bookingTaskRepo := repository.NewBookingTaskRepository(database)
 
-	// trainer
+	// Services
 	trainerService := service.NewTrainerServiceService(
 		trainerServiceRepo,
 		imageStorage,
 		logger,
 	)
 
-	// availability
 	availabilityService := service.NewAvailabilityService(
 		availabilityRepo,
 		logger,
 	)
 
-	// booking
 	bookingService := service.NewBookingService(
 		bookingRepo,
 		logger,
 	)
 
-	// Handlers
+	// Background task processor
+	bookingTaskService := service.NewBookingTaskService(
+		database,
+		logger,
+	)
 
-	// trainer
+	// Worker pool
+	bookingWorkerPool := workers.NewBookingWorkerPool(
+		5,  // Number of workers
+		50, // Queue capacity
+		bookingTaskRepo,
+		bookingTaskService,
+		logger,
+	)
+
+	// Cron scheduler
+	bookingScheduler := workers.NewBookingScheduler(
+		bookingTaskRepo,
+		bookingWorkerPool,
+		logger,
+	)
+
+	// Handlers
 	trainerServiceHandler := handlers.NewTrainerServiceHandler(
 		trainerService,
 		logger,
 	)
 
-	// availability
 	availabilityHandler := handlers.NewAvailabilityHandler(
 		availabilityService,
 		logger,
 	)
 
-	// booking
 	bookingHandler := handlers.NewBookingHandler(
 		bookingService,
 		logger,
 	)
 
-	// Initialize Gin router
+	// Router
 	router := gin.New()
 	router.Use(gin.Recovery())
 
@@ -136,41 +144,38 @@ func run() error {
 		})
 	})
 
-	// Routes >>
 	api := router.Group("/api/v1")
 
-	// trainer
+	authMiddleware := middleware.Authentication(cfg.JWTSECRET)
+
 	routes.RegisterTrainerServiceRoutes(
 		api,
 		trainerServiceHandler,
-		middleware.Authentication(cfg.JWTSECRET),
+		authMiddleware,
 	)
 
-	// availability
 	routes.RegisterAvailabilityRoutes(
 		api,
 		availabilityHandler,
-		middleware.Authentication(cfg.JWTSECRET),
+		authMiddleware,
 	)
 
-	// booking
 	routes.RegisterBookingRoutes(
 		api,
 		bookingHandler,
-		middleware.Authentication(cfg.JWTSECRET),
+		authMiddleware,
 	)
 
-	// Serve uploaded images
 	router.Static("/uploads", "./uploads")
 
-	//  Initialize HTTP server
+	// HTTP server
 	server := &http.Server{
 		Addr:              ":" + cfg.AppPort,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Listen for OS shutdown signals
+	// Application context
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -178,11 +183,37 @@ func run() error {
 	)
 	defer stop()
 
+	backgroundCtx, cancelBackground := context.WithCancel(ctx)
+	defer cancelBackground()
+
+	// Start background services
+	var backgroundWG sync.WaitGroup
+
+	// Worker pool
+	backgroundWG.Add(1)
+	go func() {
+		defer backgroundWG.Done()
+
+		logger.Info("starting booking worker pool")
+		bookingWorkerPool.Start(backgroundCtx)
+	}()
+
+	// Cron scheduler
+	backgroundWG.Add(1)
+	go func() {
+		defer backgroundWG.Done()
+
+		logger.Info("starting booking scheduler")
+		bookingScheduler.Start(backgroundCtx)
+	}()
+
+	// HTTP server errors
 	serverErrors := make(chan error, 1)
 
-	// Start HTTP server
 	go func() {
-		logger.Info("booking service started", "port", cfg.AppPort)
+		logger.Info("booking HTTP server started",
+			"port", cfg.AppPort,
+		)
 
 		if err := server.ListenAndServe(); err != nil &&
 			!errors.Is(err, http.ErrServerClosed) {
@@ -190,28 +221,45 @@ func run() error {
 		}
 	}()
 
-	//  Wait for shutdown signal or server error
+	// Wait for shutdown signal or HTTP server error
+	var runErr error
+
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
 
 	case err := <-serverErrors:
-		return fmt.Errorf("HTTP server failed: %w", err)
+		runErr = fmt.Errorf("HTTP server failed: %w", err)
+		logger.Error("HTTP server stopped unexpectedly", "error", err)
 	}
+
+	// Stop background services from claiming new work
+	cancelBackground()
 
 	// Graceful HTTP shutdown
-	shutdownCtx, cancel := context.WithTimeout(
+	shutdownCtx, cancelShutdown := context.WithTimeout(
 		context.Background(),
-		10*time.Second,
+		15*time.Second,
 	)
-	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP graceful shutdown failed", "error", err)
+
+		if runErr == nil {
+			runErr = fmt.Errorf("HTTP server shutdown failed: %w", err)
+		}
+
 		_ = server.Close()
-		return fmt.Errorf("HTTP server shutdown failed: %w", err)
 	}
 
-	logger.Info("booking service stopped gracefully")
+	cancelShutdown()
 
-	return nil
+	// Wait for scheduler and worker pool to stop
+	backgroundWG.Wait()
+
+	logger.Info("booking background services stopped")
+
+	logger.Info("booking service stopped")
+
+	return runErr
 }
