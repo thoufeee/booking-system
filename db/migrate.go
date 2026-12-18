@@ -19,6 +19,8 @@ func RunMigrations(database *gorm.DB, logger *slog.Logger) error {
 		&models.SessionSlot{},
 		&models.BookingSession{},
 		&models.Payment{},
+		&models.BookingTask{},
+		&models.BookingOutboxEvent{},
 	)
 
 	if err != nil {
