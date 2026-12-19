@@ -283,7 +283,8 @@ func insertBookingOutboxEvent(
 		EventType:      eventType,
 		IdempotencyKey: idempotencyKey,
 		Payload:        raw,
-		Status:         "PENDING",
+		Status:         models.OutboxPending,
+		NextAttemptAt:  time.Now().UTC(),
 	}
 
 	return tx.Create(&event).Error

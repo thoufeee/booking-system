@@ -22,6 +22,7 @@ import (
 	"github.com/thoufeee/booking-system/storage"
 	"github.com/thoufeee/booking-system/workers"
 	"github.com/thoufeee/common-system/middleware"
+	"github.com/thoufeee/common-system/nats"
 )
 
 func main() {
@@ -48,7 +49,7 @@ func run() error {
 		gin.SetMode(gin.DebugMode)
 	}
 
-	// Database
+	// PostgreSQL
 	database, err := db.ConnectPostgres(cfg, logger)
 	if err != nil {
 		return fmt.Errorf("database connection failed: %w", err)
@@ -64,6 +65,27 @@ func run() error {
 		return fmt.Errorf("database migration failed: %w", err)
 	}
 
+	// NATS connection
+	natsClient, err := nats.NewClient(
+		nats.Config{
+			URL:            cfg.NATSURL,
+			ClientName:     cfg.NATSClientName,
+			ConnectTimeout: cfg.NATSConnectTimeout,
+			ReconnectWait:  cfg.NATSReconnectWait,
+			MaxReconnects:  cfg.NATSMaxReconnects,
+		},
+		logger,
+	)
+	if err != nil {
+		return fmt.Errorf("NATS connection failed: %w", err)
+	}
+
+	defer func() {
+		if err := natsClient.Close(); err != nil {
+			logger.Error("failed to close NATS connection", "error", err)
+		}
+	}()
+
 	// Storage
 	imageStorage := storage.NewLocalImageStorage(
 		"./uploads",
@@ -74,9 +96,8 @@ func run() error {
 	trainerServiceRepo := repository.NewTrainerServiceRepository(database)
 	availabilityRepo := repository.NewAvailabilityRepository(database)
 	bookingRepo := repository.NewBookingRepository(database)
-
-	// Background task repository
 	bookingTaskRepo := repository.NewBookingTaskRepository(database)
+	bookingOutboxRepo := repository.NewBookingOutboxRepository(database)
 
 	// Services
 	trainerService := service.NewTrainerServiceService(
@@ -95,25 +116,31 @@ func run() error {
 		logger,
 	)
 
-	// Background task processor
 	bookingTaskService := service.NewBookingTaskService(
 		database,
 		logger,
 	)
 
-	// Worker pool
+	// Booking worker pool
 	bookingWorkerPool := workers.NewBookingWorkerPool(
-		5,  // Number of workers
-		50, // Queue capacity
+		5,
+		50,
 		bookingTaskRepo,
 		bookingTaskService,
 		logger,
 	)
 
-	// Cron scheduler
+	// Booking scheduler
 	bookingScheduler := workers.NewBookingScheduler(
 		bookingTaskRepo,
 		bookingWorkerPool,
+		logger,
+	)
+
+	// Outbox publisher worker
+	bookingOutboxWorker := workers.NewBookingOutboxWorker(
+		bookingOutboxRepo,
+		natsClient,
 		logger,
 	)
 
@@ -141,6 +168,7 @@ func run() error {
 		c.JSON(http.StatusOK, gin.H{
 			"status":  "healthy",
 			"service": "booking-service",
+			"nats":    natsClient.Health(),
 		})
 	})
 
@@ -175,7 +203,7 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Application context
+	// Application shutdown context
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -186,34 +214,36 @@ func run() error {
 	backgroundCtx, cancelBackground := context.WithCancel(ctx)
 	defer cancelBackground()
 
-	// Start background services
 	var backgroundWG sync.WaitGroup
 
-	// Worker pool
+	// Start booking workers
 	backgroundWG.Add(1)
 	go func() {
 		defer backgroundWG.Done()
-
-		logger.Info("starting booking worker pool")
 		bookingWorkerPool.Start(backgroundCtx)
 	}()
 
-	// Cron scheduler
+	// Start booking scheduler
 	backgroundWG.Add(1)
 	go func() {
 		defer backgroundWG.Done()
-
-		logger.Info("starting booking scheduler")
 		bookingScheduler.Start(backgroundCtx)
 	}()
+
+	// Start outbox publisher
+	backgroundWG.Add(1)
+	go func() {
+		defer backgroundWG.Done()
+		bookingOutboxWorker.Start(backgroundCtx)
+	}()
+
+	logger.Info("booking background services started")
 
 	// HTTP server errors
 	serverErrors := make(chan error, 1)
 
 	go func() {
-		logger.Info("booking HTTP server started",
-			"port", cfg.AppPort,
-		)
+		logger.Info("booking HTTP server started", "port", cfg.AppPort)
 
 		if err := server.ListenAndServe(); err != nil &&
 			!errors.Is(err, http.ErrServerClosed) {
@@ -221,7 +251,6 @@ func run() error {
 		}
 	}()
 
-	// Wait for shutdown signal or HTTP server error
 	var runErr error
 
 	select {
@@ -230,10 +259,9 @@ func run() error {
 
 	case err := <-serverErrors:
 		runErr = fmt.Errorf("HTTP server failed: %w", err)
-		logger.Error("HTTP server stopped unexpectedly", "error", err)
 	}
 
-	// Stop background services from claiming new work
+	// Stop background workers and scheduler
 	cancelBackground()
 
 	// Graceful HTTP shutdown
@@ -254,11 +282,10 @@ func run() error {
 
 	cancelShutdown()
 
-	// Wait for scheduler and worker pool to stop
+	// Wait for background services
 	backgroundWG.Wait()
 
 	logger.Info("booking background services stopped")
-
 	logger.Info("booking service stopped")
 
 	return runErr
