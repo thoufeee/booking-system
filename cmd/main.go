@@ -196,7 +196,7 @@ func run() error {
 
 	router.Static("/uploads", "./uploads")
 
-	// HTTP server
+	// HTTP server//
 	server := &http.Server{
 		Addr:              ":" + cfg.AppPort,
 		Handler:           router,
